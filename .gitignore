@@ -1,0 +1,22 @@
+# Python cache - never commit these
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Virtual environment
+venv/
+.venv/
+env/
+
+# Data folder - upload to FAUbox/Drive instead
+data/
+
+# CSV exports
+export_csv/
+
+# VS Code
+.vscode/
+
+# OS files
+.DS_Store
+Thumbs.db
