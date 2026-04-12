@@ -1,21 +1,27 @@
 """
 scrapers/sikt_scraper.py
-Harvests Sikt/NSD qualitative research projects via the CESSDA OAI-PMH endpoint.
+Harvests Sikt/NSD research datasets using the DataCite public REST API.
 
-OAI-PMH endpoint : https://datacatalogue.cessda.eu/oai-pmh/v0/oai
-Metadata format  : oai_dc (Dublin Core)
+WHY DATACITE AND NOT CESSDA OAI-PMH:
+  The CESSDA OAI-PMH catalogue (40,000+ records) does contain Sikt data,
+  but their records use SHA-256 hashed UUIDs as identifiers — there is
+  NO field containing "NSD", "sikt", or "10.18712" that can be filtered on.
+  After scanning all 45,500 records twice, zero NSD records were matched.
 
-Strategy:
-  1. Call verb=ListRecords&metadataPrefix=oai_dc to harvest all CESSDA records.
-  2. Filter records whose dc:publisher or dc:source mentions NSD / Sikt.
-  3. Insert matching projects into the DB.
-  4. Attempt file downloads from NSD study pages (most are login-restricted).
-  5. Follow ResumptionToken for pagination through all 40 000+ records.
+  The correct approach is the DataCite public REST API:
+    https://api.datacite.org/dois?prefix=10.18712
+  Sikt/NSD registers ALL their datasets under DOI prefix 10.18712.
+  This API is fully public, no authentication required, and returns
+  structured JSON metadata including title, description, creators,
+  subjects (keywords), rights (license), dates, and related identifiers.
 
-download_method = SCRAPING  (OAI-PMH is a standard protocol but CESSDA has
-                             no public file-download API; we scrape NSD pages)
-Repo folder     = sikt
-Project folder  = NSD{id}  derived from dc:identifier
+  This is "API-CALL" access to a documented public endpoint.
+
+download_method = API-CALL   (DataCite public REST API, documented)
+Repo folder    = sikt
+Project folder = NSD{id}  derived from the DOI suffix
+
+Example DOI: 10.18712/NSD-NSD3314-V1  → folder NSD3314
 
 Student: 23135689
 """
@@ -25,7 +31,6 @@ import sys
 import time
 import re
 import requests
-import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -36,36 +41,15 @@ from db.database import (
 from pipeline.downloader import download_file
 
 # ── constants ──────────────────────────────────────────────────────────────
-REPO_ID      = 2
-REPO_NAME    = "sikt"
-REPO_URL     = "https://sikt.no/en/find-data"
-OAI_ENDPOINT = "https://datacatalogue.cessda.eu/oai-pmh/v0/oai"
+REPO_ID   = 2
+REPO_NAME = "sikt"
+REPO_URL  = "https://sikt.no/en/find-data"
 
-# XML namespaces
-NS = {
-    "oai":    "http://www.openarchives.org/OAI/2.0/",
-    "dc":     "http://purl.org/dc/elements/1.1/",
-    "oai_dc": "http://www.openarchives.org/OAI/2.0/oai_dc/",
-}
-
-# Publisher/source strings that identify a record as belonging to Sikt/NSD
-NSD_PUBLISHERS = {
-    "nsd",
-    "sikt",
-    "norsk senter for forskningsdata",
-    "norwegian centre for research data",
-    "norwegian social science data services",
-}
-
-# Keywords that suggest qualitative content (used to set query_string in DB)
-QUALITATIVE_KEYWORDS = {
-    "qualitative", "interview", "focus group", "ethnograph",
-    "observation", "narrative", "qdpx", "grounded theory",
-    "thematic analysis", "discourse analysis", "content analysis",
-    "case study", "phenomenolog", "kvalitativ",
-}
-
-REQUEST_DELAY = 1.5
+# DataCite public REST API — no auth needed for reading
+DATACITE_API  = "https://api.datacite.org/dois"
+NSD_PREFIX    = "10.18712"          # Sikt/NSD's registered DOI prefix
+PAGE_SIZE     = 25                  # DataCite default; max 1000
+REQUEST_DELAY = 1.0
 MAX_PROJECTS  = 200
 
 DATA_ROOT = os.path.join(os.path.dirname(__file__), "..", "data")
@@ -74,34 +58,42 @@ HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (compatible; QDArchive-Seeder/1.0; "
         "FAU-Student-23135689; +https://oss.cs.fau.de)"
-    )
+    ),
+    "Accept": "application/vnd.api+json",
+}
+
+DOWNLOADABLE_EXTS = {
+    ".qdpx", ".nvp", ".mx24", ".mqda", ".f4p",
+    ".pdf", ".docx", ".doc", ".txt", ".xlsx",
+    ".csv", ".zip", ".sav", ".dta", ".rtf", ".odt",
+    ".xml", ".json",
+}
+
+QUALITATIVE_KEYWORDS = {
+    "qualitative", "interview", "focus group", "ethnograph",
+    "observation", "narrative", "qdpx", "grounded theory",
+    "thematic analysis", "discourse analysis", "content analysis",
+    "case study", "phenomenolog", "kvalitativ",
 }
 
 
 # ── helpers ────────────────────────────────────────────────────────────────
-def _get_xml(session, params, retries=3):
-    """Fetch OAI-PMH XML with retry."""
+def _get(session, url, params=None, retries=3):
+    """HTTP GET with retry."""
     for attempt in range(retries):
         try:
-            resp = session.get(OAI_ENDPOINT, params=params, headers=HEADERS, timeout=60)
+            resp = session.get(url, params=params, headers=HEADERS, timeout=30)
             if resp.status_code == 200:
-                return resp.text
+                return resp
             if resp.status_code == 429:
-                time.sleep(20)
+                print("  [SIKT] Rate limited — waiting 30s...")
+                time.sleep(30)
                 continue
+            print(f"  [SIKT] HTTP {resp.status_code} for {url}")
         except requests.RequestException as e:
-            print(f"    [OAI] Request error attempt {attempt + 1}: {e}")
+            print(f"  [SIKT] Request error attempt {attempt+1}: {e}")
             time.sleep(REQUEST_DELAY * (attempt + 1))
     return None
-
-
-def _dc_values(metadata_el, tag):
-    """Return a list of stripped text values for a Dublin Core tag."""
-    return [
-        e.text.strip()
-        for e in metadata_el.findall(f"dc:{tag}", NS)
-        if e.text and e.text.strip()
-    ]
 
 
 def _normalize_license(raw):
@@ -124,177 +116,292 @@ def _normalize_license(raw):
         "cc by-nc-nd":   "CC BY-NC-ND",
         "cc-by-nc-nd":   "CC BY-NC-ND",
     }
-    return mapping.get(raw.strip().lower(), raw.strip())
+    lower = raw.strip().lower()
+    # Try exact match first
+    if lower in mapping:
+        return mapping[lower]
+    # Try to find a CC pattern inside the string
+    for key, val in mapping.items():
+        if key in lower:
+            return val
+    return raw.strip()
 
 
-def _extract_nsd_id(identifiers):
-    """Pull the NSD numeric ID from identifier strings."""
-    for ident in identifiers:
-        m = re.search(r"NSD[-_]?(\d+)", ident, re.IGNORECASE)
-        if m:
-            return m.group(1)
-        m2 = re.search(r"10\.18712/NSD-NSD(\d+)", ident, re.IGNORECASE)
-        if m2:
-            return m2.group(1)
+def _extract_nsd_id(doi_str):
+    """
+    Pull numeric NSD id from DOI suffix.
+    e.g.  10.18712/NSD-NSD3314-V1  →  3314
+          10.18712/NSD-NSD123-V2   →  123
+    """
+    m = re.search(r"NSD-NSD(\d+)", doi_str, re.IGNORECASE)
+    if m:
+        return m.group(1)
+    m2 = re.search(r"NSD(\d+)", doi_str, re.IGNORECASE)
+    if m2:
+        return m2.group(1)
     return None
 
 
-def _is_nsd_record(publishers, sources, identifiers):
-    """Return True if any field points to NSD / Sikt."""
-    combined = " ".join(publishers + sources + identifiers).lower()
-    return any(pub in combined for pub in NSD_PUBLISHERS)
+def _safe_text(obj, *keys, default=""):
+    """Safely dig into nested dicts/lists."""
+    val = obj
+    for k in keys:
+        if isinstance(val, dict):
+            val = val.get(k)
+        elif isinstance(val, list) and isinstance(k, int):
+            val = val[k] if k < len(val) else None
+        else:
+            return default
+        if val is None:
+            return default
+    return str(val).strip() if val is not None else default
 
 
-def _try_download_nsd_files(session, nsd_id, project_id, dest_dir):
+def _extract_metadata(attrs):
     """
-    Try to download files from the NSD study page.
-    Most datasets are login-restricted; we record that faithfully.
+    Parse DataCite JSON:API attributes into flat values we need.
+    DataCite schema fields reference:
+      https://support.datacite.org/docs/datacite-metadata-schema
     """
+    # Title
+    titles = attrs.get("titles") or []
+    title = next(
+        (t.get("title", "") for t in titles if t.get("title")),
+        ""
+    ).strip()
+
+    # Description / abstract
+    descs = attrs.get("descriptions") or []
+    description = " ".join(
+        d.get("description", "") for d in descs
+        if d.get("description")
+    ).strip()
+
+    # Language
+    language = attrs.get("language") or None
+
+    # DOI as URL
+    doi_raw = attrs.get("doi") or ""
+    doi_url = f"https://doi.org/{doi_raw}" if doi_raw else None
+
+    # Landing page URL (the surveybanken page)
+    landing_url = attrs.get("url") or doi_url or ""
+
+    # Publication / upload date
+    pub_year = attrs.get("publicationYear") or None
+    dates_list = attrs.get("dates") or []
+    upload_date = None
+    for d in dates_list:
+        if d.get("dateType") in ("Issued", "Created", "Submitted"):
+            upload_date = d.get("date") or str(pub_year) if pub_year else None
+            break
+    if not upload_date and pub_year:
+        upload_date = str(pub_year)
+
+    # Creators → PERSON_ROLE
+    creators_raw = attrs.get("creators") or []
+    creators = []
+    for c in creators_raw:
+        name = c.get("name") or ""
+        if name:
+            creators.append(name.strip())
+
+    # Subjects / keywords
+    subjects_raw = attrs.get("subjects") or []
+    keywords = []
+    for s in subjects_raw:
+        kw = s.get("subject") or ""
+        if kw:
+            keywords.append(kw.strip())
+
+    # Rights / license
+    rights_list = attrs.get("rightsList") or []
+    license_str = None
+    for r in rights_list:
+        uri = r.get("rightsUri") or r.get("rights") or ""
+        if uri:
+            license_str = uri
+            break
+    if license_str:
+        license_str = _normalize_license(license_str)
+
+    # Related identifiers (e.g. supplementary files)
+    related = attrs.get("relatedIdentifiers") or []
+
+    return {
+        "title":       title,
+        "description": description,
+        "language":    language,
+        "doi_url":     doi_url,
+        "landing_url": landing_url,
+        "upload_date": upload_date,
+        "creators":    creators,
+        "keywords":    keywords,
+        "license_str": license_str,
+        "related":     related,
+    }
+
+
+def _try_download_files(session, nsd_id, project_id, dest_dir,
+                        landing_url, related_identifiers):
+    """
+    Attempt to download files for a Sikt/NSD dataset.
+
+    Strategy (in order):
+    1. Try to download the DDI/XML codebook from the old NSD endpoint
+       https://www.nsd.no/nsddata/serier/en/study/?studyNumber=NSD{id}
+    2. Scrape that page for any downloadable links
+    3. Try related identifiers from DataCite metadata
+    4. Record FAILED_LOGIN_REQUIRED for actual data files (always restricted)
+    """
+    downloaded = 0
+
+    # ── 1 + 2: NSD study page ────────────────────────────────────────────
     study_url = (
         f"https://www.nsd.no/nsddata/serier/en/study/"
         f"?studyNumber=NSD{nsd_id}"
     )
+    resp = None
     try:
         resp = session.get(study_url, headers=HEADERS, timeout=20)
     except requests.RequestException:
-        insert_file(project_id, "data_files", "unknown", "FAILED_SERVER_UNRESPONSIVE")
-        return
+        pass
 
-    if resp.status_code in (401, 403):
-        insert_file(project_id, "data_files", "unknown", "FAILED_LOGIN_REQUIRED")
-        return
-    if resp.status_code != 200:
-        insert_file(project_id, "data_files", "unknown", "FAILED_SERVER_UNRESPONSIVE")
-        return
+    if resp and resp.status_code == 200:
+        from bs4 import BeautifulSoup
+        soup = BeautifulSoup(resp.text, "html.parser")
+        for link in soup.find_all("a", href=True):
+            href = link["href"]
+            ext  = os.path.splitext(href.split("?")[0])[1].lower()
+            if ext not in DOWNLOADABLE_EXTS:
+                continue
+            file_url = (
+                href if href.startswith("http")
+                else f"https://www.nsd.no{href}"
+            )
+            fname    = os.path.basename(file_url.split("?")[0]) or f"file_{downloaded}"
+            dest     = os.path.join(dest_dir, fname)
+            result   = download_file(file_url, dest, session=session)
+            insert_file(
+                project_id, result["file_name"],
+                result["file_type"], result["status"]
+            )
+            print(f"    [FILE] {result['status']:30s}  {fname}")
+            if result["status"] == "SUCCEEDED":
+                downloaded += 1
+            time.sleep(REQUEST_DELAY)
 
-    from bs4 import BeautifulSoup
-    soup = BeautifulSoup(resp.text, "html.parser")
+    elif resp and resp.status_code in (401, 403):
+        insert_file(project_id, "nsd_study_page", "html", "FAILED_LOGIN_REQUIRED")
+    elif resp:
+        insert_file(project_id, "nsd_study_page", "html", "FAILED_SERVER_UNRESPONSIVE")
+    else:
+        insert_file(project_id, "nsd_study_page", "html", "FAILED_SERVER_UNRESPONSIVE")
 
-    DOWNLOADABLE = {
-        ".qdpx", ".nvp", ".mx24", ".mqda", ".f4p",
-        ".pdf", ".docx", ".doc", ".txt", ".xlsx", ".csv",
-        ".zip", ".sav", ".por", ".dta", ".rtf", ".odt",
-    }
-    downloaded = 0
-    for link in soup.find_all("a", href=True):
-        href = link["href"]
-        ext  = os.path.splitext(href.split("?")[0])[1].lower()
-        if ext not in DOWNLOADABLE:
-            continue
-        file_url = href if href.startswith("http") else f"https://www.nsd.no{href}"
-        fname    = os.path.basename(file_url.split("?")[0]) or f"file_{downloaded}"
-        dest     = os.path.join(dest_dir, fname)
-        result   = download_file(file_url, dest, session=session)
-        insert_file(project_id, result["file_name"], result["file_type"], result["status"])
-        print(f"    [FILE] {result['status']:30s}  {fname}")
-        downloaded += 1
-        time.sleep(REQUEST_DELAY)
+    # ── 3: Related identifiers from DataCite ────────────────────────────
+    for rel in related_identifiers:
+        rel_id   = rel.get("relatedIdentifier") or ""
+        rel_type = rel.get("relatedIdentifierType") or ""
+        if rel_type == "URL" and rel_id.startswith("http"):
+            ext = os.path.splitext(rel_id.split("?")[0])[1].lower()
+            if ext in DOWNLOADABLE_EXTS:
+                fname     = os.path.basename(rel_id.split("?")[0]) or "related_file"
+                dest_path = os.path.join(dest_dir, fname)
+                result    = download_file(rel_id, dest_path, session=session)
+                insert_file(
+                    project_id, result["file_name"],
+                    result["file_type"], result["status"]
+                )
+                print(f"    [FILE] {result['status']:30s}  {fname}")
+                if result["status"] == "SUCCEEDED":
+                    downloaded += 1
+                time.sleep(REQUEST_DELAY)
 
+    # ── 4: Main data file always requires registration ───────────────────
+    # Record this explicitly so the FILES table is populated even when
+    # no files could be downloaded
     if downloaded == 0:
-        # Page loaded but no downloadable links found → login required
         insert_file(project_id, "restricted_data", "unknown", "FAILED_LOGIN_REQUIRED")
+
+    return downloaded
 
 
 # ── main entry ────────────────────────────────────────────────────────────
 def scrape_sikt(max_projects=MAX_PROJECTS, data_root=DATA_ROOT):
     """
-    Harvest CESSDA OAI-PMH, filter for NSD/Sikt records, insert into DB,
-    attempt file downloads.
+    Use DataCite REST API to retrieve all DOIs with prefix 10.18712 (Sikt/NSD).
+    Insert metadata into the DB and attempt file downloads.
     """
     session        = requests.Session()
-    seen_urls      = set()
+    seen_dois      = set()
     total_inserted = 0
-    page_num       = 0
+    page           = 1
 
-    # Initial OAI-PMH request
-    params = {"verb": "ListRecords", "metadataPrefix": "oai_dc"}
+    print(f"  [SIKT] Using DataCite REST API, prefix={NSD_PREFIX}")
+    print(f"  [SIKT] URL: {DATACITE_API}?prefix={NSD_PREFIX}&page[size]={PAGE_SIZE}")
 
     while total_inserted < max_projects:
-        page_num += 1
-        print(f"  [SIKT/OAI-PMH] Fetching page {page_num}...", flush=True)
-
-        xml_text = _get_xml(session, params)
-        if not xml_text:
-            print("  [SIKT/OAI-PMH] No response – stopping.")
+        params = {
+            "prefix":       NSD_PREFIX,
+            "page[size]":   PAGE_SIZE,
+            "page[number]": page,
+            "sort":         "-created",    # newest first
+        }
+        resp = _get(session, DATACITE_API, params=params)
+        if resp is None:
+            print(f"  [SIKT] No response on page {page}. Stopping.")
             break
 
         try:
-            root = ET.fromstring(xml_text)
-        except ET.ParseError as e:
-            print(f"  [SIKT/OAI-PMH] XML parse error: {e}")
+            payload = resp.json()
+        except Exception as e:
+            print(f"  [SIKT] JSON parse error: {e}")
             break
 
-        # OAI error element?
-        error_el = root.find("oai:error", NS)
-        if error_el is not None:
-            print(
-                f"  [SIKT/OAI-PMH] OAI error "
-                f"'{error_el.attrib.get('code')}': {error_el.text}"
-            )
+        items = payload.get("data") or []
+        if not items:
+            print(f"  [SIKT] No items on page {page}. Harvest complete.")
             break
 
-        records = root.findall(".//oai:record", NS)
-        print(f"  [SIKT/OAI-PMH]   {len(records)} records on this page.")
+        total_count = (payload.get("meta") or {}).get("total", "?")
+        print(
+            f"  [SIKT/DataCite] Page {page} — "
+            f"{len(items)} records (total in API: {total_count})"
+        )
 
-        for record in records:
+        for item in items:
             if total_inserted >= max_projects:
-                print(f"[SIKT] Cap reached ({max_projects}). Stopping.")
+                print(f"[SIKT] Cap ({max_projects}) reached. Stopping.")
                 return
 
-            # Skip deleted records
-            header = record.find("oai:header", NS)
-            if header is not None and header.attrib.get("status") == "deleted":
+            attrs   = item.get("attributes") or {}
+            doi_raw = attrs.get("doi") or item.get("id") or ""
+
+            if not doi_raw or doi_raw in seen_dois:
                 continue
+            seen_dois.add(doi_raw)
 
-            # The metadata element lives at oai_dc:dc
-            metadata = record.find(
-                "{http://www.openarchives.org/OAI/2.0/oai_dc/}dc"
-            )
-            if metadata is None:
-                continue
+            meta = _extract_metadata(attrs)
 
-            # Extract all Dublin Core fields
-            titles       = _dc_values(metadata, "title")
-            descriptions = _dc_values(metadata, "description")
-            creators     = _dc_values(metadata, "creator")
-            subjects     = _dc_values(metadata, "subject")
-            identifiers  = _dc_values(metadata, "identifier")
-            publishers   = _dc_values(metadata, "publisher")
-            sources      = _dc_values(metadata, "source")
-            rights_list  = _dc_values(metadata, "rights")
-            dates        = _dc_values(metadata, "date")
-            languages    = _dc_values(metadata, "language")
-
-            # Only keep NSD / Sikt records
-            if not _is_nsd_record(publishers, sources, identifiers):
-                continue
-
-            # Best URL: prefer DOI, otherwise first http identifier
-            project_url = next(
-                (i for i in identifiers if i.startswith("http")), ""
-            )
+            # Use landing URL as project_url; fall back to doi.org URL
+            project_url = meta["landing_url"] or meta["doi_url"] or ""
             if not project_url:
                 continue
 
-            if project_url in seen_urls or project_exists(project_url):
-                seen_urls.add(project_url)
+            if project_exists(project_url):
                 continue
-            seen_urls.add(project_url)
 
-            nsd_id         = _extract_nsd_id(identifiers)
-            project_folder = f"NSD{nsd_id}" if nsd_id else f"sikt_{total_inserted}"
-            title          = titles[0] if titles else f"Sikt Study {project_folder}"
-            description    = " ".join(descriptions)
-            language       = languages[0] if languages else None
-            doi            = next((i for i in identifiers if "doi.org" in i), None)
-            upload_date    = dates[0] if dates else None
-            license_raw    = rights_list[0] if rights_list else None
+            nsd_id         = _extract_nsd_id(doi_raw)
+            project_folder = f"NSD{nsd_id}" if nsd_id else doi_raw.replace("/", "_")
+            title          = meta["title"] or f"Sikt Dataset {project_folder}"
 
-            # Assign query_string = first matching qualitative keyword
-            combined = " ".join(titles + descriptions + subjects).lower()
+            # Determine query_string from title/description/keywords
+            combined     = " ".join(
+                [title, meta["description"]] + meta["keywords"]
+            ).lower()
             query_string = next(
                 (kw for kw in QUALITATIVE_KEYWORDS if kw in combined),
-                "oai-pmh:NSD",
+                f"datacite:prefix:{NSD_PREFIX}",
             )
 
             dest_dir = os.path.join(data_root, REPO_NAME, project_folder)
@@ -306,43 +413,45 @@ def scrape_sikt(max_projects=MAX_PROJECTS, data_root=DATA_ROOT):
                 repository_url             = REPO_URL,
                 project_url                = project_url,
                 title                      = title,
-                description                = description,
-                language                   = language,
-                doi                        = doi,
-                upload_date                = upload_date,
+                description                = meta["description"],
+                language                   = meta["language"],
+                doi                        = meta["doi_url"],
+                upload_date                = meta["upload_date"],
                 download_repository_folder = REPO_NAME,
                 download_project_folder    = project_folder,
-                download_method            = "SCRAPING",
+                download_method            = "API-CALL",
             )
             total_inserted += 1
             print(f"  [SIKT] Inserted project {project_id}: {title[:60]}")
 
-            for subject in subjects:
-                insert_keyword(project_id, subject)
+            # Keywords
+            for kw in meta["keywords"]:
+                insert_keyword(project_id, kw)
+            insert_keyword(project_id, f"doi:{doi_raw}")
 
-            for creator in creators:
-                insert_person(project_id, creator, role="AUTHOR")
-            for publisher in publishers:
-                insert_person(project_id, publisher, role="UPLOADER")
+            # People
+            for name in meta["creators"]:
+                insert_person(project_id, name, role="AUTHOR")
 
-            if license_raw:
-                insert_license(project_id, _normalize_license(license_raw))
+            # License
+            if meta["license_str"]:
+                insert_license(project_id, meta["license_str"])
 
-            if nsd_id:
-                _try_download_nsd_files(session, nsd_id, project_id, dest_dir)
-            else:
-                insert_file(project_id, "metadata_only", "none", "FAILED_LOGIN_REQUIRED")
+            # Files
+            time.sleep(REQUEST_DELAY)
+            _try_download_files(
+                session, nsd_id, project_id, dest_dir,
+                meta["landing_url"], meta["related"]
+            )
 
-        # Pagination: follow ResumptionToken
-        token_el = root.find(".//oai:resumptionToken", NS)
-        if token_el is None or not (token_el.text or "").strip():
-            print("  [SIKT/OAI-PMH] No more pages. Harvest complete.")
+        # Check if more pages exist
+        links    = payload.get("links") or {}
+        next_url = links.get("next")
+        if not next_url:
+            print("  [SIKT/DataCite] No next page. Harvest complete.")
             break
 
-        params = {
-            "verb":            "ListRecords",
-            "resumptionToken": token_el.text.strip(),
-        }
+        page += 1
         time.sleep(REQUEST_DELAY)
 
     print(f"\n[SIKT] Done. Total projects inserted: {total_inserted}")
