@@ -14,6 +14,13 @@ data/
 # CSV exports
 export_csv/
 
+# Part 2: extracted base-data text cache (regenerated from data/ on demand)
+.cache/
+
+# SQLite side-car files
+*.db-wal
+*.db-shm
+
 # VS Code
 .vscode/
 

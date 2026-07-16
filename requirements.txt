@@ -1,3 +1,9 @@
+# Part 1 - data acquisition
 requests>=2.31.0
 beautifulsoup4>=4.12.0
 lxml>=4.9.0
+
+# Part 2 - classification and reporting
+pypdf>=4.0.0          # base-data text extraction from PDFs
+openpyxl>=3.1.0       # Step 4c XLSX table + .xlsx base-data extraction
+matplotlib>=3.7.0     # Step 4d vector-graphics PDF report

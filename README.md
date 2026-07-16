@@ -1,4 +1,4 @@
-# QDArchive Seeding — Part 1: Data Acquisition
+# QDArchive Seeding — Parts 1 & 2
 
 | Field | Value |
 |-------|-------|
@@ -7,13 +7,21 @@
 | **Professor** | Dirk Riehle, FAU Erlangen-Nürnberg |
 | **Semester** | Winter 2025/26 + Summer 2026 |
 | **Part 1 Deadline** | April 17, 2026 |
+| **Part 2 Deadline** | July 17, 2026 |
 | **GitHub** | https://github.com/tosiful/QDA_Project- |
+
+| Part | Scope | Deliverable | Tag |
+|------|-------|-------------|-----|
+| 1 | Data acquisition | `23135689-seeding.db` | `part-1-release` |
+| 2 | Data classification | `23135689-sq26-classification.db` | `classification-results` |
+
+> **Part 2 documentation starts at [Part 2: Data Classification](#part-2-data-classification).**
 
 ---
 
 ## Overview
 
-This repository contains the **Part 1 (Data Acquisition)** pipeline for the Seeding QDArchive project.
+This repository contains the **Part 1 (Data Acquisition)** and **Part 2 (Data Classification)** pipelines for the Seeding QDArchive project.
 
 The goal is to collect qualitative research projects — especially those containing QDA files (`.qdpx`, `.nvp`, `.mx24`, etc.) — from two assigned repositories, download all available files, and store structured metadata in a SQLite database named `23135689-seeding.db`.
 
@@ -31,31 +39,55 @@ The goal is to collect qualitative research projects — especially those contai
 ```
 QDA_Project-/
 │
-├── 23135689-seeding.db        ← SQLite database (committed to repo root)
-├── main.py                    ← Pipeline entry point
+├── 23135689-seeding.db                     ← Part 1 database
+├── 23135689-sq26-classification.db         ← Part 2 database  (tag: classification-results)
+├── 23135689-sq26-classification.xlsx       ← Part 2 Step 4c submission table
+├── 23135689-sq26-classification-report.pdf ← Part 2 Step 4d report
+├── main.py                                 ← Part 1 entry point
+├── main_part2.py                           ← Part 2 entry point
 ├── requirements.txt
-├── .gitignore
 ├── README.md
 │
 ├── db/
-│   ├── schema.sql             ← 6-table schema with CHECK constraints
-│   └── database.py            ← DB connection + insert helpers
+│   ├── schema.sql                ← Part 1: 6-table schema with CHECK constraints
+│   ├── classification_schema.sql ← Part 2: + type column, classification tables
+│   └── database.py               ← DB connection + insert helpers
 │
 ├── pipeline/
-│   └── downloader.py          ← File downloader with failure classification
+│   └── downloader.py             ← File downloader with failure classification
 │
 ├── scrapers/
-│   ├── ihsn_scraper.py        ← IHSN via NADA REST API + HTML file scraping
-│   └── sikt_scraper.py        ← Sikt via DataCite REST API (prefix 10.18712)
+│   ├── ihsn_scraper.py           ← IHSN via NADA REST API + HTML file scraping
+│   └── sikt_scraper.py           ← Sikt via DataCite REST API (prefix 10.18712)
+│
+├── classification/               ← ── PART 2 ──
+│   ├── isic.py                   ← ISIC Rev. 5 taxonomy loader (22 sections, 87 divisions)
+│   ├── resources/
+│   │   └── isic_rev5_structure.csv  ← official UNSD structure file (vendored)
+│   ├── filetypes.py              ← QDA / primary / other file-extension registry
+│   ├── merge.py                  ← Step 1: merge student DBs + deduplicate
+│   ├── project_type.py           ← Step 1: PROJECT_TYPE cascade
+│   ├── lexicon.py                ← Step 2: weighted ISIC term lexicon
+│   ├── text_extract.py           ← Step 2: base-data text extraction (cached)
+│   ├── classifier.py             ← Step 2: the classifier
+│   ├── tags.py                   ← Step 2: search tags
+│   └── run_classification.py     ← Step 3: run by project type + repository
+│
+├── report/                       ← ── PART 2 ──
+│   ├── make_xlsx.py              ← Step 4c: XLSX table
+│   └── make_pdf.py               ← Step 4d: vector-graphics PDF report
+│
+├── tests/
+│   └── test_classification.py    ← 33 tests
 │
 ├── export/
-│   └── export_csv.py          ← Export all tables to CSV
+│   └── export_csv.py             ← Export all tables to CSV
 │
 └── scripts/
-    └── retry_failed.py        ← Retry FAILED_SERVER_UNRESPONSIVE downloads
+    └── retry_failed.py           ← Retry FAILED_SERVER_UNRESPONSIVE downloads
 ```
 
-> **Note:** `data/` and `export_csv/` are excluded via `.gitignore`.
+> **Note:** `data/`, `export_csv/` and `.cache/` are excluded via `.gitignore`.
 > The `data/` folder is uploaded separately to FAUbox/Google Drive.
 
 ---
@@ -301,13 +333,245 @@ data/
 - [ ] Submission form filled with GitHub link + data folder link
 
 ---
+---
 
-## Creating the Git Tag
+# Part 2: Data Classification
+
+Deadline **July 17, 2026**. Deliverable database: **`23135689-sq26-classification.db`**, tagged `classification-results`.
+
+## What Part 2 Asks For, and Where It Is
+
+| Professor's step | Requirement | Where |
+|---|---|---|
+| Step 1 | Merge student DBs into one, identify and remove duplicates | [`classification/merge.py`](classification/merge.py) |
+| Step 1 | Filter all projects into `QDA_PROJECT` / `QD_PROJECT` / `OTHER_PROJECT` / `NOT_A_PROJECT`, add as column `type` of type `PROJECT_TYPE` | [`classification/project_type.py`](classification/project_type.py), `PROJECTS.type` |
+| Step 2 | Classifier using **both** base data (files) and metadata | [`classification/classifier.py`](classification/classifier.py) |
+| Step 2 | ISIC Rev. 5 taxonomy, two levels down (divisions) | [`classification/isic.py`](classification/isic.py) |
+| Step 2 | Tags for searching | [`classification/tags.py`](classification/tags.py), `TAGS` table |
+| Step 3 | Run per project type and per repository; classify project **and** each primary data file | [`classification/run_classification.py`](classification/run_classification.py) |
+| Step 4a | Commit `student_id-sq26-classification.db`, tag `classification-results` | repo root |
+| Step 4b | Report statistics by repository | `python main_part2.py --stats` |
+| Step 4c | XLSX table with the 6 required columns | [`report/make_xlsx.py`](report/make_xlsx.py) |
+| Step 4d | PDF report: histogram + top-20 table + comments, per repository, vector graphics | [`report/make_pdf.py`](report/make_pdf.py) |
+| Ongoing | Report technical challenges with the data | [Part 2 Technical Challenges](#part-2-technical-challenges-data--not-programming) |
+
+## Running Part 2
 
 ```bash
-git add .
-git commit -m "Part 1: Data acquisition complete"
+pip install -r requirements.txt
+
+python main_part2.py                 # full pipeline: merge -> type -> classify -> reports
+python main_part2.py --no-files      # metadata only (fast; skips PDF text extraction)
+python main_part2.py --limit 50      # smoke test on the first 50 projects
+python main_part2.py --stats         # print the Step 4b by-repository summary
+python main_part2.py --reports-only  # rebuild XLSX + PDF from the existing DB
+
+python -m unittest discover -s tests -v   # 33 tests
+```
+
+A full run takes roughly 50 minutes on first execution, almost entirely PDF text extraction over the 1.9 GB `data/` archive. Extracted text is cached under `.cache/` (gitignored), so re-runs take about 2 minutes.
+
+> `data/` is **not** in the repository. Without it the pipeline still runs — the classifier falls back to metadata-only and records `classified_on = 'METADATA'`.
+
+## Part 2 Results
+
+### Step 1 — Merge and deduplicate
+
+| | |
+|---|---|
+| Source databases merged | 1 (`23135689-seeding.db`) |
+| Projects in | 500 |
+| Projects kept | **495** |
+| Duplicates removed | **5** |
+
+The merger globs `*-seeding.db` in the repo root, so merging another student's database needs no code change — just drop the file in.
+
+**Why only 5 duplicates, when 86 projects share a title?** Because deduplicating by title is wrong here, and doing it would have deleted 86 real projects:
+
+- `Enterprise Survey 2006` appears 17 times and `European Union Statistics on Income and Living Conditions 2008-2011` 27 times. These are **separate per-country studies** with a generic shared title, each with its own NADA catalog ID.
+- Sikt lists sub-studies as `NSD0639-1`, `NSD0639-3`, `NSD0639-7` — **distinct studies**, distinct DOIs.
+- The genuine duplicates are same-study/different-version rows: `.../nsd-nsd3314-v1` and `.../nsd-nsd3314-v2`.
+
+So identity is the **DOI version family** (the DOI with its trailing `-v{n}` stripped), falling back to `project_url`, then `repository + folder + title`. Within a family the highest version wins. Every dropped row is logged in the `DUPLICATES` table with the reason.
+
+### Step 1 — PROJECT_TYPE distribution
+
+| Repository | QDA_PROJECT | QD_PROJECT | OTHER_PROJECT | NOT_A_PROJECT | Total |
+|---|---|---|---|---|---|
+| 1 `ihsn` | 0 | 267 | 33 | 0 | 300 |
+| 2 `sikt` | 0 | 0 | 0 | 195 | 195 |
+| **Total** | **0** | **267** | **33** | **195** | **495** |
+
+Of the four distributions the professor's slide 29 asks about, **only one is populated** (`QD_PROJECT × ihsn`). That is a finding about these two repositories, not a gap in the pipeline — see the technical challenges below.
+
+### Step 2 — The classifier
+
+A **weighted-lexicon scorer**, rule-based rather than LLM-based. It is deterministic, reproducible by anyone who clones the repo, needs no API key, and every decision is auditable: `PROJECT_CLASSIFICATION.evidence` names the exact terms that produced each class.
+
+Every ISIC Rev. 5 division carries diagnostic terms ([`lexicon.py`](classification/lexicon.py), all 87 divisions covered). Each field votes, then fields combine with weights:
+
+```
+title 5  >  keywords 4  >  description 3  >  file names 2  >  file text 1
+```
+
+**Per-field normalisation is the key design decision.** Each field's votes are normalised to a distribution *before* its weight is applied, so a field contributes *"this field is 80% about education"* rather than *"this field said education 200 times"*. Without it, the classifier was measurably wrong — see technical challenge #4.
+
+### Step 3 — What was classified
+
+Projects are classified as the sum of their files; each **primary data file** of a `QDA_PROJECT`/`QD_PROJECT` is also classified individually, as specified. `OTHER_PROJECT` and `NOT_A_PROJECT` are classified at project level too, so that Step 4b has a class distribution to report for the Sikt repository.
+
+| | |
+|---|---|
+| Projects classified | 495 (477 with a class, 18 with too little evidence) |
+| Primary data files classified | 1,076 |
+| Distinct ISIC divisions used | 29 of 87 |
+| Projects with a secondary class | 280 |
+| Mean confidence | 0.59 |
+| `classified_on = METADATA+FILES` | 300 (all of IHSN — base data was used) |
+| `classified_on = METADATA` | 195 (all of Sikt — no files reachable) |
+| Search tags generated | 4,102 |
+
+### Step 4b — Results by repository
+
+**Repository 1 — `ihsn`** (300 projects, 294 classified across 20 classes). Dominant class: **85 Education** (70 projects, 23.3%).
+
+| Rank | ISIC Rev. 5 class | Count |
+|---|---|---|
+| 1 | 85 Education | 70 |
+| 2 | 01 Crop and animal production, hunting and related service activities | 49 |
+| 3 | 86 Human health activities | 41 |
+| 4 | 84 Public administration and defence; compulsory social security | 37 |
+| 5 | 78 Employment activities | 30 |
+
+**Repository 2 — `sikt`** (195 projects, all `NOT_A_PROJECT`; classified from metadata only). Dominant class: **78 Employment activities** (60 projects, 30.8%).
+
+| Rank | ISIC Rev. 5 class | Count |
+|---|---|---|
+| 1 | 78 Employment activities | 60 |
+| 2 | 84 Public administration and defence; compulsory social security | 30 |
+| 3 | 86 Human health activities | 26 |
+| 4 | 85 Education | 25 |
+| 5 | 79 Travel agency, tour operator, and other travel related activities | 14 |
+
+Both distributions are what these archives are for: IHSN is development-economics survey programmes (education, agriculture, health, public administration), and Sikt/NSD is the Norwegian national social-science archive, where the labour-force and level-of-living survey series dominate.
+
+---
+
+## Part 2 Database Schema
+
+The six Part 1 tables are carried over unchanged, so the classification DB is self-contained. New and changed objects:
+
+### PROJECTS — new columns
+| Column | Type | Notes |
+|---|---|---|
+| `type` | TEXT | **PROJECT_TYPE enum**, `CHECK IN ('QDA_PROJECT','QD_PROJECT','OTHER_PROJECT','NOT_A_PROJECT')` |
+| `source_db` | TEXT | which student DB this row was merged from |
+| `source_project_id` | INTEGER | its id in that DB |
+
+### FILES — new column
+| Column | Type | Notes |
+|---|---|---|
+| `file_category` | TEXT | `QDA` / `PRIMARY` / `OTHER` / `UNKNOWN`, derived from `file_type` |
+
+### PROJECT_CLASSIFICATION
+One row per project: `primary_class`, `primary_class_name`, `primary_section`, `secondary_class`, `confidence`, `evidence`, and `classified_on` (`METADATA` or `METADATA+FILES`).
+
+### FILE_CLASSIFICATION
+One row per classified primary data file, same class columns.
+
+### TAGS
+`(project_id, tag, source)` — `source` ∈ `KEYWORD` / `ISIC` / `FILETYPE` / `METHOD` / `TITLE`.
+
+### DUPLICATES
+Audit trail: which row was kept, which was dropped, and why.
+
+### SOURCE_DATABASES
+Merge provenance: which DBs were merged, when, and how many projects each carried.
+
+---
+
+## Part 2 Technical Challenges (Data — Not Programming)
+
+> Reported as required by Prof. Riehle. These continue the Part 1 list.
+
+### 1. Zero QDA files exist in either repository
+The headline finding. Across all 495 projects and 2,390 files there is **not one file** with a QDA extension — no `.qdpx`, `.nvp`, `.mx24`, `.atlproj`, or anything else in our registry. Consequently `QDA_PROJECT = 0` and the professor's "run the classifier once for QDA_PROJECT types" has an empty input set. This is not a scraping failure: IHSN is a catalogue of *quantitative* household and enterprise microdata (SPSS/Stata files, PDF questionnaires, DDI codebooks), and Sikt does not expose files at all without an authenticated data order. Projects whose descriptions say "qualitative" almost always mean a qualitative *component* inside a fundamentally quantitative survey, not an archived QDA analysis. **Neither assigned repository is a viable source of QDA files.**
+
+### 2. Sikt's file types are unknowable, forcing all 195 projects to NOT_A_PROJECT
+Sikt requires a formal data order through its web interface (institutional account + data usage agreement) before any file listing is visible. Part 1 could only record a placeholder row per project with `file_type = 'unknown'`. The rule is "NOT_A_PROJECT if nothing can be derived about file types", and with every file typed `unknown`, nothing can be derived. We deliberately did **not** infer file types from metadata: inventing types we never observed would produce a better-looking distribution built on fabricated evidence. The result is that Sikt — whose *metadata* is rich and topically an excellent match for QDArchive — is unseedable under its current access model. Fixing this needs an institutional agreement with Sikt, not better code.
+
+### 3. Generic titles collide across genuinely different studies
+86 IHSN projects share a title with another project (`Enterprise Survey 2006` ×17, `Investment Climate Survey 2003` ×16, an EU-SILC title ×27). They are different countries' studies published under one programme name, and the country often appears nowhere in the title — only the NADA catalog ID distinguishes them. Any title-based deduplication silently destroys 86 real projects. Identity had to be built on DOI version families instead. Sikt has the mirror-image trap: `NSD0639-1` and `NSD0639-7` look like versions of one study but are distinct sub-studies, while `NSD3314/1` and `NSD3314/2` genuinely are one study twice.
+
+### 4. Survey questionnaires contain every topic, so raw term counts classify everything as "Education"
+The most instructive data problem. A household survey questionnaire has a module on education, health and employment for **every respondent regardless of the survey's subject**, and those modules are long. A title is five words. Scoring raw term frequencies therefore let the file text bury the metadata: *Water Sector 2013* classified as **Education**, *Informal Cross Border Trade Survey* as **Education**, both at ~0.18 confidence. The topical signal of a household survey is genuinely diluted by its own instrument. The fix — normalising each field to a distribution before weighting it — moved those to *Water collection, treatment and supply* (0.91) and *Wholesale trade* (0.87).
+
+### 5. A quarter of "primary data files" are archive paperwork, not research content
+268 of 1,076 primary data files (25%) are the same handful of documents repeated across projects: `terms_of_use.pdf`, `guidelines_for_publication.pdf`, `Confidentiality Declaration.pdf`, `KS-SF-13-004-EN.PDF`. They are Eurostat/IHSN release paperwork describing the *archive's licensing process*, not the study, and they add identical noise to every project that ships them. They are excluded from project-level classification (any file name appearing in >3 projects), though each is still classified individually since the brief asks for every primary data file to be classified. Note the tension this exposes: under slide 13's definition (`txt, PDF, RTF, DOCX, …`) a terms-of-use PDF *is* a primary data file, which is what makes 267 IHSN projects `QD_PROJECT`.
+
+### 6. The funder is named everywhere and is not the topic
+Nearly every IHSN project names the World Bank, UNICEF, UNHCR or WFP throughout its documentation — as producer, sponsor or funder. Treating those names as topical evidence made **`99 Activities of extraterritorial organizations and bodies` the 3rd most common IHSN class, with 42 projects, every one of them wrong**: a UNHCR post-distribution monitoring survey of shelter materials scored 99 because UNHCR paid for it, and a UNICEF child-labour survey scored 99 because UNICEF is on every page. ISIC division 99 means the economic activity *of* an extraterritorial body — staffing an embassy — not "a project such a body funded". Because these names appear in the metadata of almost every project in the catalogue, they discriminate nothing and mislead a great deal, so they are now stop-terms. Division 99 dropped from 42 projects to 0, and those projects moved to the classes they actually belong to (the UNHCR ones to `88 Social work activities without accommodation`). Attribution metadata is a trap: it is the most consistently populated text in the archive and the least topically informative.
+
+### 7. One project genuinely spans many ISIC divisions
+A living-standards survey asks about crops, schooling, illness and employment in one instrument. Forcing a single `primary_class` onto it is lossy by construction — the ISIC assumption of one economic activity per unit does not fit a general-purpose household survey. This is mitigated, not solved, by `secondary_class` (populated when a second theme reaches 25% of the primary score) and by `confidence`, which is strongly bimodal: ~0.9 where the title names the domain, ~0.25 where a generic title leaves the file text to decide alone. Reading the class without the confidence would overstate precision.
+
+### 8. ISIC classifies economic activities, not research topics
+ISIC is an industrial classification: its unit is an establishment's economic activity. Our units are research projects *about* topics. The mapping is workable for domain-specific surveys (an agricultural survey → division 01) but strains for methodological or cross-cutting work — a survey about survey methodology, or about poverty as such, has no natural ISIC home. Division 72 *Scientific research and development* is technically true of every project here and therefore useless as a class, so it is scored only on explicit R&D language rather than used as a catch-all.
+
+### 9. IHSN licenses remain non-open, which limits what may actually be seeded
+Carried over from Part 1 and unresolved: the `LICENSES` table holds access labels (`Access: remote repository`, `Access: data_na`) rather than open-license strings. The brief requires an open license ("No license = closed proprietary, do not use"). On that criterion **most classified projects here would not be seedable into QDArchive** even though their metadata is public and their classification is sound. The classification is still valid work; the licensing is the blocker.
+
+### 10. 300 orphaned IHSN folders on disk are absent from the database
+`data/ihsn/` holds 600 project folders but the database describes 300, leftovers from an aborted Part 1 run. Part 2 classifies only what the database describes, since the database is the deliverable and is internally consistent; backfilling would mean re-running Part 1 metadata acquisition. Recorded here as a known data-provenance gap.
+
+---
+
+## Part 2 Deliverables
+
+| File | Step | Purpose |
+|---|---|---|
+| `23135689-sq26-classification.db` | 4a | The classification database (tagged `classification-results`) |
+| `23135689-sq26-classification.xlsx` | 4c | Table: `repository_id`, `project_type`, `project_title`, `primary_class`, `secondary_class`, `no_project_files` — submit on moo.uni1.de |
+| `23135689-sq26-classification-report.pdf` | 4d | Per-repository histogram (vector) + top-20 table + comments — submit on moo.uni1.de |
+
+Still to be done **by hand** (they need your login):
+
+- [ ] Submit the XLSX on moo.uni1.de
+- [ ] Submit the PDF on moo.uni1.de
+- [ ] Fill the Step 4b Google Form once per repository: https://forms.gle/wxTGQFBQbBvFi3N69
+- [ ] Upload `data/` to FAUbox / Google Drive (carried over from Part 1)
+
+---
+
+## Part 2 Submission Checklist
+
+- [x] All student databases merged into one, duplicates identified and removed (5), audit trail in `DUPLICATES`
+- [x] `type` column of type `PROJECT_TYPE` added to `PROJECTS` with the 4-value CHECK constraint
+- [x] PROJECT_TYPE derived from file types using the professor's exact cascade
+- [x] Classifier uses **both** base data (files) and metadata
+- [x] ISIC Rev. 5 taxonomy from the official UNSD structure file (22 sections, 87 divisions)
+- [x] Classified two levels down — to divisions, not just sections
+- [x] Tags created for searching (`TAGS` table)
+- [x] Classifier run by project type and by repository; projects **and** primary data files classified
+- [x] `23135689-sq26-classification.db` committed to repo root
+- [x] XLSX with exactly the 6 required columns, in order
+- [x] PDF report: per repository — histogram with full class names as bins and counts on top of bars, vector graphics, top-20 rank table, comments
+- [x] README Part 2 Technical Challenges section
+- [x] 33 unit tests covering the taxonomy, cascade, dedup identity and classifier regressions
+- [ ] Git tag `classification-results` pushed
+- [ ] XLSX + PDF submitted on moo.uni1.de, Google Form filled per repository
+
+---
+
+## Creating the Git Tags
+
+```bash
+# Part 1
 git tag part-1-release
+# Part 2
+git add .
+git commit -m "Part 2: Data classification complete"
+git tag classification-results
 git push origin main --tags
 ```
 
